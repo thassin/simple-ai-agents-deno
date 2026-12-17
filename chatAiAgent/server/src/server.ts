@@ -50,6 +50,7 @@ if ( args.help ) {
     console.log("  -c, --config         Set configuration name.");
     console.log("  -rd, --root-dir      Assign fixed project directory.");
     console.log("  -s, --simple         Ignore project directory.");
+    console.log("  -k, --keep-running   Keep server running (ignore browser status).");
     console.log("  -h, --help           Display options and quit.");
     console.log();
 
@@ -154,6 +155,7 @@ const b_url = "http://" + hostname + ":" + port + "/";
 
 let browserApp = "";
 const b_args = new Array<string>();
+let detect_end_of_session = false;
 
 // case FIREFOX:
 
@@ -182,13 +184,27 @@ if ( BROWSER === browserApp_ff ) {
     b_args.push(browserApp_ff + " -P test --private-window " + b_url + " && sleep infinity");
 }
 
+// case FIREFOX macOS:
+
+const browserApp_ff_macos = "firefox_macos";
+// @ts-ignore : is intentional compare, never mind.
+if ( BROWSER === browserApp_ff_macos ) {
+    browserApp = "/Applications/Firefox.app/Contents/MacOS/firefox";
+    // use a custom profile => browser will remember window-size settings?
+    b_args.push("--new-window");
+    // tell browser to open the app URL.
+    b_args.push(b_url);
+}
+
 // case CHROMIUM:
 
 const browserApp_c = "chromium";
+// @ts-ignore : is intentional compare, never mind.
 if ( BROWSER === browserApp_c ) {
     // chromium process keeps running until all pages/tabs are closed.
+    detect_end_of_session = true; // BUT IT ONLY WORKS if no earlier browser instances are running.
     browserApp = browserApp_c;
-    // use a custom profile => browser will remember window-size settings???
+    // use a custom profile => browser will remember window-size settings?
     b_args.push("--new-window");
     b_args.push("--incognito");
     // tell browser to open the app URL.
@@ -209,6 +225,9 @@ const command = new Deno.Command(browserApp, {
     stderr: "null",
 });
 
+if ( args.keepRunning ) detect_end_of_session = false; // 20261217 disable end-of-session-detection by cmdline.
+detect_end_of_session = false; // 20261217 disable end-of-session-detection entirely (as it's not really working).
+
 try {
     const child = command.spawn();
     
@@ -219,12 +238,18 @@ try {
     console.log("browser started with PID=" + pid);
     console.log();
     
+    const time_seconds_1 = performance.now() / 1000.0;
     const status = await child.status;
-    console.log("browser process completed:", status);
+    const time_seconds_2 = performance.now() / 1000.0;
+    const dt: string = (time_seconds_2 - time_seconds_1).toFixed(3);
+    console.log("browser process completed:", status, "duration:", dt, "seconds.");
     
     // the UI in browser was closed => trigger the "abort" signal now.
     // => the server will shutdown, and finally the whole app will shutdown.
-    ac.abort();
+    
+    // end-of-session-detection is conditional (not working in every configuration).
+    // it only works if the browser process (which we launched) lives until session is closed.
+    if ( detect_end_of_session ) ac.abort();
 } catch (error) {
     console.error("Error while running browser: ", error);
     Deno.exit(2);
@@ -564,6 +589,7 @@ interface _Args {
     simple: boolean; // do not try to determine project-root-dir (leaving path_info null).
     rootDir: string|null; // explicitly set the project-root-dir.
     configName: string|null; // specify configuration.
+    keepRunning: boolean; // ignore browser-session-detection and keep server running.
     help: boolean; // just display help and exit.
 }
 
@@ -572,6 +598,7 @@ function parseArgs(): _Args {
         simple: false,
         rootDir: null,
         configName: null,
+        keepRunning: false,
         help: false,
     };
     
@@ -583,6 +610,9 @@ function parseArgs(): _Args {
     
     const OPT_C_1 = "-c";
     const OPT_C_2 = "--config";
+    
+    const OPT_KR_1 = "-kr";
+    const OPT_KR_2 = "--keep-running";
     
     const OPT_H_1 = "-h";
     const OPT_H_2 = "--help";
@@ -609,11 +639,13 @@ function parseArgs(): _Args {
             isOK = true;
         }
         
+        if ( arg === OPT_KR_1 || arg === OPT_KR_2 ) {
+            args.keepRunning = true;
+            prev = "";
+            isOK = true;
+        }
+        
         if ( arg === OPT_H_1 || arg === OPT_H_2 ) {
-            if ( args.rootDir != null ) {
-                console.log(ERR_BAD_OPTIONS);
-                Deno.exit(1);
-            }
             args.help = true;
             prev = "";
             isOK = true;
